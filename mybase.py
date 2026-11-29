@@ -2983,20 +2983,29 @@ def ws_emit_menu_changed(tab):
         pass
 
 
-def ws_emit_content_saved(tab, item_id, content):
+def ws_emit_content_saved(tab, item_id, content, sender_sid=None):
     """Broadcast content_saved event. Admin tab changes go to all users.
     User tab changes go only to that user's sessions.
-    Encrypted tabs don't broadcast content saves."""
+    Encrypted tabs don't broadcast content saves.
+
+    The saving client is skipped: re-rendering its editor from the save echo
+    would move the caret back to the start of the document.
+    """
     if is_tab_encrypted(tab):
         return
     try:
-        payload = {'tab': tab, 'item_id': item_id, 'content': content}
+        payload = {
+            'tab': tab,
+            'item_id': item_id,
+            'content': content,
+            'sender_sid': sender_sid,
+        }
         owner = get_tab_owner(tab)
         if owner == '':
-            socketio.emit('content_saved', payload, room='admin_sync')
+            socketio.emit('content_saved', payload, room='admin_sync', skip_sid=sender_sid)
         else:
-            socketio.emit('content_saved', payload, room=f'user:{owner}')
-        socketio.emit('content_saved', payload, room=f'tab:{tab}')
+            socketio.emit('content_saved', payload, room=f'user:{owner}', skip_sid=sender_sid)
+        socketio.emit('content_saved', payload, room=f'tab:{tab}', skip_sid=sender_sid)
     except Exception:
         pass
 
@@ -3487,7 +3496,7 @@ def save_content_route(tab, item_id):
         if index_html is not None:
             with open(tab_path / 'index.html', 'w', encoding='utf-8') as f:
                 f.write(index_html)
-    ws_emit_content_saved(tab, item_id, content_html)
+    ws_emit_content_saved(tab, item_id, content_html, _get_current_sid())
     return jsonify({'success': True})
 
 

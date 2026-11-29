@@ -635,16 +635,66 @@
     }, 1000);
   }
 
+  // ─── Caret preservation ─────────────────────────────────────────────────
+  // Replacing editor.innerHTML resets the caret to the start. Capture the
+  // selection as plain-text offsets and restore it after the replacement.
+
+  function getEditorCaretOffsets() {
+    if (!editor || document.activeElement !== editor) return null;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    const range = sel.getRangeAt(0);
+    if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return null;
+    const before = document.createRange();
+    before.selectNodeContents(editor);
+    before.setEnd(range.startContainer, range.startOffset);
+    const start = before.toString().length;
+    return { start, end: start + range.toString().length };
+  }
+
+  function editorRangeAtOffset(offset) {
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT, null, false);
+    let seen = 0;
+    let node;
+    while ((node = walker.nextNode())) {
+      const len = node.nodeValue.length;
+      if (offset <= seen + len) {
+        const range = document.createRange();
+        range.setStart(node, offset - seen);
+        return range;
+      }
+      seen += len;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(editor);
+    range.collapse(false);
+    return range;
+  }
+
+  function replaceEditorContentPreservingCaret(content) {
+    const offsets = getEditorCaretOffsets();
+    clearSearchHighlights();
+    editor.innerHTML = content;
+    constrainEditorImages();
+    applySearchHighlights();
+    if (!offsets) return;
+    const start = editorRangeAtOffset(offsets.start);
+    const end = editorRangeAtOffset(offsets.end);
+    start.setEnd(end.startContainer, end.startOffset);
+    const sel = window.getSelection();
+    if (!sel) return;
+    sel.removeAllRanges();
+    sel.addRange(start);
+  }
+
   // ── Socket Event Listeners ───────────────────────────────────────────────
 
   // Real-time content sync (both users viewing the same document)
   socket.on('content_update', (data) => {
     if (data.tab === currentTab && data.item_id === currentItemId) {
+      if (data.sender_sid && data.sender_sid === mySocketId) return;
       isRemoteUpdate = true;
-      clearSearchHighlights();
-      editor.innerHTML = data.content;
-      constrainEditorImages();
-      applySearchHighlights();
+      replaceEditorContentPreservingCaret(data.content);
       contentModified = false;
       const txt = editorStatus.textContent;
       if (txt.includes('(unsaved)')) {
@@ -666,12 +716,11 @@
 
   // Content saved — if viewing the saved item, refresh it silently
   socket.on('content_saved', (data) => {
+    // Ignore the echo of our own save — it would reset the caret to the top.
+    if (data.sender_sid && data.sender_sid === mySocketId) return;
     if (data.tab === currentTab && data.item_id === currentItemId) {
       isRemoteUpdate = true;
-      clearSearchHighlights();
-      editor.innerHTML = data.content;
-      constrainEditorImages();
-      applySearchHighlights();
+      replaceEditorContentPreservingCaret(data.content);
       contentModified = false;
       const txt = editorStatus.textContent;
       if (txt.includes('(unsaved)')) {
