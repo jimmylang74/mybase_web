@@ -1677,9 +1677,9 @@
 
   async function onKbItemToggle(tabName, visible) {
     kbVisibility[tabName] = visible;
-    // Sync to server
+    // Sync only this tab to the server so other tabs keep their state
     try {
-      await api('PUT', '/api/tab-visibility', kbVisibility);
+      await api('PUT', `/api/tab-visibility/${encodeURIComponent(tabName)}`, { visible });
     } catch (e) {
       console.error('Failed to save visibility:', e);
     }
@@ -6577,8 +6577,9 @@
           break;
         case 'close-tab':
           clearTabUnlock(name);
-          kbVisibility[name] = false;
-          api('PUT', '/api/tab-visibility', kbVisibility).then(() => {
+          // Only change this one tab. Sending the whole visibility map would
+          // write back stale states of other tabs and unhide hidden ones.
+          api('PUT', `/api/tab-visibility/${encodeURIComponent(name)}`, { visible: false }).then(() => {
             loadTabs();
           }).catch((e) => {
             console.error('Failed to save visibility:', e);

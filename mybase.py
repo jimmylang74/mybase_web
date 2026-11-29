@@ -1688,22 +1688,22 @@ def set_tab_visibility(tab_name, visible):
 
 
 def set_tab_visibility_batch(visibility_dict):
-    """Replace all visibility entries with a new dict {tab_name: bool}."""
+    """Update visibility entries from a dict {tab_name: bool}.
+
+    Only the tabs present in the dict are updated.  Entries that are missing
+    from the payload (e.g. hidden tabs the client doesn't currently show)
+    keep their existing state instead of being reset to visible.
+    """
     if not common_db.exists():
         return
     conn = sqlite3.connect(str(common_db))
     try:
-        # Preserve the currently selected tab across the batch replace
-        cursor = conn.execute("SELECT tab_name FROM tab_kb_visibility WHERE is_active = 1")
-        row = cursor.fetchone()
-        selected_tab = row[0] if row else None
-
-        conn.execute("DELETE FROM tab_kb_visibility")
         for name, visible in visibility_dict.items():
-            is_active = 1 if name == selected_tab else 0
             conn.execute(
-                "INSERT INTO tab_kb_visibility (tab_name, visible, is_active) VALUES (?, ?, ?)",
-                (name, 1 if visible else 0, is_active)
+                "INSERT INTO tab_kb_visibility (tab_name, visible, is_active) "
+                "VALUES (?, ?, 0) "
+                "ON CONFLICT(tab_name) DO UPDATE SET visible = excluded.visible",
+                (name, 1 if visible else 0)
             )
         conn.commit()
     finally:
@@ -1721,6 +1721,34 @@ def get_user_tab_visibility(username: str) -> dict:
             (username,)
         )
         return {row[0]: bool(row[1]) for row in cursor.fetchall()}
+    finally:
+        conn.close()
+
+
+def set_user_tab_visibility(username: str, tab_name: str, visible: bool):
+    """Set visibility for a single tab owned by a user.
+
+    Preserves the tab's existing sort order and active state; other tabs are
+    never touched.
+    """
+    if not common_db.exists():
+        return
+    conn = sqlite3.connect(str(common_db))
+    try:
+        cursor = conn.execute(
+            "SELECT sort_order, is_active FROM user_tab_visibility "
+            "WHERE username = ? AND tab_name = ?",
+            (username, tab_name)
+        )
+        row = cursor.fetchone()
+        sort_order = row[0] if row else 0
+        is_active = row[1] if row else 0
+        conn.execute(
+            "INSERT OR REPLACE INTO user_tab_visibility "
+            "(username, tab_name, visible, sort_order, is_active) VALUES (?, ?, ?, ?, ?)",
+            (username, tab_name, 1 if visible else 0, sort_order, is_active)
+        )
+        conn.commit()
     finally:
         conn.close()
 
@@ -3889,6 +3917,33 @@ def set_tab_visibility_route():
     return jsonify({'success': True})
 
 
+@app.route('/api/tab-visibility/<path:tab_name>', methods=['PUT'])
+def set_single_tab_visibility_route(tab_name):
+    """Change the visibility of one tab only.
+
+    Unlike the batch endpoint, this never rewrites other tabs, so tabs that
+    were already hidden keep their state when a different tab is hidden.
+    Expects {"visible": true|false}.
+    """
+    data = request.get_json()
+    if not isinstance(data, dict) or not isinstance(data.get('visible'), bool):
+        return jsonify({'error': 'Expected {visible: bool}'}), 400
+    token = request.headers.get('X-Auth-Token', '')
+    user = get_session_user(token)
+    if not user:
+        return jsonify({'error': '请先登录'}), 401
+    if user['role'] != 'admin' and get_tab_owner(tab_name) != user['username']:
+        return jsonify({'error': '无权限修改该知识库的显示状态'}), 403
+
+    visible = data['visible']
+    if user['role'] == 'admin':
+        set_tab_visibility(tab_name, visible)
+    else:
+        set_user_tab_visibility(user['username'], tab_name, visible)
+    socketio.emit('tabs_updated', {})
+    return jsonify({'success': True})
+
+
 @app.route('/api/tab-current-items')
 def get_tab_current_items_route():
     """Return dict of {tab_name: current_item_id}."""
@@ -4036,6 +4091,15 @@ def rename_tab_in_common_db(old_name, new_name):
         conn.execute(
             "UPDATE tab_kb_visibility SET tab_name = ? WHERE tab_name = ?",
             (new_name, old_name)
+        )
+        # Preserve per-user visibility (including hidden tabs) across renames
+        conn.execute(
+            "UPDATE OR IGNORE user_tab_visibility SET tab_name = ? WHERE tab_name = ?",
+            (new_name, old_name)
+        )
+        conn.execute(
+            "DELETE FROM user_tab_visibility WHERE tab_name = ?",
+            (old_name,)
         )
         conn.execute(
             "UPDATE tab_current_item SET tab_name = ? WHERE tab_name = ?",
@@ -6119,22 +6183,41 @@ def api_get_user_tab_order():
 
 @app.route('/api/user-tab-order', methods=['PUT'])
 def api_set_user_tab_order():
-    """Save tab order and visibility for current user."""
+    """Save tab order for the tabs supplied by the current user.
+
+    Tabs missing from the payload (hidden tabs are not rendered in the tab
+    bar) keep their existing visibility/order instead of being discarded.
+    """
     user = require_auth()
     data = request.get_json()
     if not isinstance(data, list):
         return jsonify({'error': 'Expected a list'}), 400
     conn = sqlite3.connect(str(common_db))
     try:
-        conn.execute("DELETE FROM user_tab_visibility WHERE username = ?", (user['username'],))
         for i, item in enumerate(data):
             tab_name = item.get('tab_name', '')
+            if not tab_name:
+                continue
+            cursor = conn.execute(
+                "SELECT visible FROM user_tab_visibility "
+                "WHERE username = ? AND tab_name = ?",
+                (user['username'], tab_name)
+            )
+            row = cursor.fetchone()
             visible = 1 if item.get('visible', True) else 0
             is_active = 1 if item.get('is_active', False) else 0
-            conn.execute(
-                "INSERT INTO user_tab_visibility (username, tab_name, visible, sort_order, is_active) VALUES (?, ?, ?, ?, ?)",
-                (user['username'], tab_name, visible, i, is_active)
-            )
+            if row is None:
+                conn.execute(
+                    "INSERT INTO user_tab_visibility "
+                    "(username, tab_name, visible, sort_order, is_active) VALUES (?, ?, ?, ?, ?)",
+                    (user['username'], tab_name, visible, i, is_active)
+                )
+            else:
+                conn.execute(
+                    "UPDATE user_tab_visibility SET visible = ?, sort_order = ?, is_active = ? "
+                    "WHERE username = ? AND tab_name = ?",
+                    (visible, i, is_active, user['username'], tab_name)
+                )
         conn.commit()
     finally:
         conn.close()
