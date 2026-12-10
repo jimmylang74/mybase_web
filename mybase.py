@@ -1164,7 +1164,24 @@ ocr_process_pool: 'OCRProcessPool | None' = None
 
 
 def _ocr_worker_init():
-    """Initialize env + 1 PaddleOCR instance inside a worker process."""
+    """Initialize OCR engine inside a worker process.
+
+    Backend priority:
+      1. rapidocr-onnxruntime (preferred, stable on aarch64/CPU)
+      2. PaddleOCR (fallback)
+    Returns (backend_name, engine).
+    """
+    # ---- Preferred: RapidOCR (ONNXRuntime) ----
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+        with suppress_stdout_stderr():
+            engine = RapidOCR()
+        return ('rapidocr', engine)
+    except BaseException as e:
+        # Not installed or failed to init; fall back to PaddleOCR.
+        print(f"  [OCR] rapidocr-onnxruntime unavailable ({e}), falling back to PaddleOCR", flush=True)
+
+    # ---- Fallback: PaddleOCR ----
     OCR_MODEL_DIR.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault('PADDLE_PDX_CACHE_HOME', str(OCR_MODEL_DIR))
     os.environ.setdefault('PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK', 'True')
@@ -1201,20 +1218,26 @@ def _ocr_worker_init():
         _kwargs['text_recognition_model_name'] = "PP-OCRv5_server_rec"
 
     with suppress_stdout_stderr():
-        return PaddleOCR(**_kwargs)
+        engine = PaddleOCR(**_kwargs)
+    return ('paddleocr', engine)
 
 
 def _ocr_worker(task_queue, result_queue):
-    """Worker entry point: init → loop reading tasks → write results."""
+    """Worker entry point: init -> loop reading tasks -> write results."""
     # Ignore SIGINT inherited from parent so workers aren't killed by CTRL+C.
     # Workers exit via sentinel in the task queue, not by signals.
     import signal as _signal
     _signal.signal(_signal.SIGINT, _signal.SIG_IGN)
 
     try:
-        _ocr = _ocr_worker_init()
+        _backend, _ocr = _ocr_worker_init()
+        result_queue.put(('__worker_ready__', _backend, time.monotonic()))
     except BaseException as e:
-        log_error("_ocr_worker.init", e, "PaddleOCR init failed, OCR disabled")
+        log_error("_ocr_worker.init", e, "OCR init failed, OCR worker disabled")
+        try:
+            result_queue.put(('__worker_init_failed__', str(e), time.monotonic()))
+        except Exception:
+            pass
         return
 
     while True:
@@ -1226,19 +1249,32 @@ def _ocr_worker(task_queue, result_queue):
             break
         try:
             result_queue.put((task_id, None, time.monotonic()))
-            result = _ocr.predict(str(image_path))
             texts = []
-            if result:
-                for page_result in result:
-                    if page_result is None:
-                        continue
-                    rec_texts = page_result.get('rec_texts', [])
-                    if rec_texts:
-                        texts.extend(rec_texts)
+            if _backend == 'rapidocr':
+                # RapidOCR returns (result, elapse). result is list of [box, text, score].
+                result, _elapse = _ocr(str(image_path))
+                if result:
+                    for item in result:
+                        if item and len(item) >= 2 and item[1]:
+                            texts.append(str(item[1]))
+            else:
+                # PaddleOCR returns list of page results with rec_texts.
+                result = _ocr.predict(str(image_path))
+                if result:
+                    for page_result in result:
+                        if page_result is None:
+                            continue
+                        rec_texts = page_result.get('rec_texts', [])
+                        if rec_texts:
+                            texts.extend(rec_texts)
             result_queue.put((task_id, ' '.join(texts)))
-        except BaseException:
+        except BaseException as e:
             # OCR prediction failed for this image; return empty text
-            result_queue.put((task_id, ''))
+            log_error("_ocr_worker.predict", e, os.path.basename(str(image_path)))
+            try:
+                result_queue.put((task_id, ''))
+            except Exception:
+                pass
 
 
 class OCRProcessPool:
@@ -1266,6 +1302,10 @@ class OCRProcessPool:
         self._results: dict[str, str] = {}   # tid → text
         self._started: dict[str, float] = {} # tid → processing start time (monotonic)
         self._cv = threading.Condition()     # guards _results & _started
+        self._ready = 0
+        self._init_failed = 0
+        self._disabled = False
+        self._backend = None
 
         for _ in range(size):
             p = mp.Process(
@@ -1287,9 +1327,11 @@ class OCRProcessPool:
     def _collect_loop(self) -> None:
         """Daemon: drain ``result_queue`` forever, dispatch by task-id.
 
-        Handles two message formats:
-          - ``(tid, None, start_time)`` → "started" signal (store in _started)
-          - ``(tid, text)``             → result (store in _results)
+        Handles message formats:
+          - ("__worker_ready__", backend, ts)      -> worker initialized
+          - ("__worker_init_failed__", err, ts)    -> worker init failed
+          - (tid, None, start_time)                -> "started" signal
+          - (tid, text)                            -> result
         """
         while True:
             try:
@@ -1297,6 +1339,21 @@ class OCRProcessPool:
             except (EOFError, OSError):
                 break
             with self._cv:
+                if len(msg) == 3 and msg[0] == '__worker_ready__':
+                    self._ready += 1
+                    self._backend = msg[1]
+                    ocr_log(f"[OCR] worker ready: backend={self._backend}")
+                    self._cv.notify_all()
+                    continue
+                if len(msg) == 3 and msg[0] == '__worker_init_failed__':
+                    self._init_failed += 1
+                    ocr_log(f"[OCR] worker init failed: {msg[1]}")
+                    # If all workers failed to init, disable OCR to avoid endless timeouts.
+                    if self._init_failed >= self._size and self._ready == 0:
+                        self._disabled = True
+                        log_error("OCRProcessPool", RuntimeError("all OCR workers failed to initialize"), "OCR disabled")
+                    self._cv.notify_all()
+                    continue
                 if len(msg) == 3:
                     # "started" signal: carry start_time for per-task timeout
                     tid, _, start_time = msg
@@ -1329,7 +1386,14 @@ class OCRProcessPool:
         task_ids = [str(uuid.uuid4()) for _ in image_paths]
 
         # ── Submit (no lock needed — mp.Queue is thread-safe) ──
+        with self._cv:
+            if self._disabled:
+                ocr_log("[OCR] skipped: OCR disabled (no healthy workers)")
+                return ['' for _ in image_paths]
         for tid, path in zip(task_ids, image_paths):
+            with self._cv:
+                if self._disabled:
+                    return ['' for _ in image_paths]
             self._task_queue.put((tid, str(path)))
             ocr_log(f"[OCR] 推理中: {path.name}")
 
@@ -1340,6 +1404,20 @@ class OCRProcessPool:
         with self._cv:
             while remaining_ids:
                 now = time.monotonic()
+
+                # If all workers exited/crashed, stop waiting and disable OCR.
+                alive = any(p.is_alive() for p in self._processes)
+                if self._disabled or not alive:
+                    was_disabled = self._disabled
+                    self._disabled = True
+                    for tid in list(remaining_ids):
+                        if tid in self._results:
+                            results[tid] = self._results.pop(tid)
+                        self._started.pop(tid, None)
+                        remaining_ids.discard(tid)
+                    if not was_disabled:
+                        log_error("OCRProcessPool", RuntimeError("no alive OCR workers"), "OCR disabled")
+                    break
 
                 # Timeout check — only tasks that have STARTED processing
                 # are subject to the deadline; queue-waiting tasks are exempt.
