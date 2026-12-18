@@ -185,6 +185,13 @@ touch "$APP/mybase.log"
 chown mybase:mybase "$APP/mybase.log"
 chmod 0640 "$APP/mybase.log"
 
+# mybase.py creates <APP>/tmp/{mybase_exports,mybase_backups} at startup for
+# export artifacts and backups.  /opt/mybase itself is root-owned, so the
+# service user cannot create it — pre-create it here (idempotent on upgrade).
+mkdir -p "$APP/tmp"
+chown mybase:mybase "$APP/tmp"
+chmod 0750 "$APP/tmp"
+
 # ---- Python virtualenv ------------------------------------------------------
 if [ ! -x "$VENV/bin/python" ]; then
     python3 -m venv "$VENV"
@@ -238,7 +245,7 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
 fi
 
 if [ "$1" = "purge" ]; then
-    rm -rf /opt/mybase/venv /opt/mybase/mybase.log /var/lib/mybase
+    rm -rf /opt/mybase/venv /opt/mybase/mybase.log /opt/mybase/tmp /var/lib/mybase
     # NOTE: /opt/mybase/data is intentionally kept — it belongs to the user.
 fi
 POSTRM
