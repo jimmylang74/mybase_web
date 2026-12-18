@@ -3568,12 +3568,10 @@ def save_content_route(tab, item_id):
     content_html = data['content']
     save_content(tab, item_id, content_html)
     _run_in_background(update_item_in_index, tab, item_id)
-    tab_path = get_tab_path(tab)
-    if tab_path:
-        index_html = generate_standalone_html(tab)
-        if index_html is not None:
-            with open(tab_path / 'index.html', 'w', encoding='utf-8') as f:
-                f.write(index_html)
+    # The standalone index.html is intentionally NOT regenerated here: doing so
+    # was O(entire tab) — it re-read every content file of the knowledge base on
+    # every single save — and it dominated save latency. It is now generated on
+    # demand by the ZIP export instead (see export_tab_zip).
     ws_emit_content_saved(tab, item_id, content_html, _get_current_sid())
     return jsonify({'success': True})
 
@@ -4133,10 +4131,8 @@ def create_tab():
         set_tab_owner(name, user['username'])
     # Admin tabs have no owner (empty = admin/公告栏)
 
-    index_html = generate_standalone_html(name)
-    if index_html is not None:
-        with open(tab_path / 'index.html', 'w', encoding='utf-8') as f:
-            f.write(index_html)
+    # index.html (standalone export page) is generated on demand by the ZIP
+    # export, not maintained here.
     _run_in_background(index_tab, name)
     try:
         if user['role'] == 'admin':
@@ -4232,13 +4228,6 @@ def _update_image_urls_after_rename(tab_path, old_name, new_name):
             log_error("_update_image_urls_after_rename", e, str(fpath))
 
 
-def regenerate_index_html(tab_name, tab_path):
-    index_html = generate_standalone_html(tab_name)
-    if index_html is not None:
-        with open(tab_path / 'index.html', 'w', encoding='utf-8') as f:
-            f.write(index_html)
-
-
 @app.route('/api/tabs/<old_name>', methods=['PUT'])
 def rename_tab(old_name):
     _auth_check_write(old_name)
@@ -4283,7 +4272,6 @@ def rename_tab(old_name):
 
         old_tab_path.rename(new_tab_path)
         _update_image_urls_after_rename(new_tab_path, old_name, new_name)
-        regenerate_index_html(new_name, new_tab_path)
 
         # Notify all clients that a tab was renamed
         try:
@@ -5834,6 +5822,10 @@ def export_tab_zip(tab):
             for root, dirs, files in os.walk(tab_path):
                 rel_dir = os.path.relpath(root, tab_path.parent)
                 for f in files:
+                    # The standalone index.html is generated fresh below; skip any
+                    # stale on-disk copy so the exported viewer is always current.
+                    if f == 'index.html' and Path(root) == tab_path:
+                        continue
                     file_path = os.path.join(root, f)
                     arcname = os.path.join(rel_dir, f)
 
@@ -5854,6 +5846,14 @@ def export_tab_zip(tab):
                             continue
 
                     zf.write(file_path, arcname)
+
+            # Generate the standalone viewer page on demand. It used to be rebuilt
+            # on every content save (O(entire tab)); now it is built only when the
+            # user actually exports, so saves stay fast.
+            index_html = generate_standalone_html(tab)
+            if index_html is not None:
+                top_dir = os.path.relpath(tab_path, tab_path.parent)
+                zf.writestr(os.path.join(top_dir, 'index.html'), index_html)
 
         return send_file(str(zip_path), mimetype='application/zip', as_attachment=True, download_name=filename)
     except Exception as e:
