@@ -1,6 +1,7 @@
 __pycache__/
 .sisyphus/
 data/
+tmp/
 mybase.log
 test.png
 .codegraph/

@@ -121,6 +121,12 @@ if hasattr(signal, 'SIGTERM'):
 
 
 BASE_DIR = Path(__file__).parent
+# Project-local scratch directory for export artifacts and backups.
+# Keeping it inside the source tree (instead of the shared system temp
+# dir) avoids permission clashes when several installations run under
+# different users on one machine.  It is a plain relative path under
+# BASE_DIR, so it works unchanged on Windows.
+_TMP_DIR = BASE_DIR / 'tmp'
 
 
 @contextlib.contextmanager
@@ -4676,13 +4682,13 @@ _backup_tasks: dict = {}
 _backup_lock = threading.Lock()
 
 _BACKUP_EXCLUDE_DIRS = {'__pycache__', '.sisyphus'}
-_BACKUP_ROOT_EXCLUDE_DIRS = {'backups', 'data'}
+_BACKUP_ROOT_EXCLUDE_DIRS = {'backups', 'data', 'tmp'}
 _BACKUP_ROOT_EXCLUDE_FILES = {'.gitignore', 'mybase.log', 'nohup.out'}
 
 
 def _get_backup_dir() -> Path:
-    backup_dir = Path(tempfile.gettempdir()) / 'mybase_backups'
-    backup_dir.mkdir(exist_ok=True)
+    backup_dir = _TMP_DIR / 'mybase_backups'
+    backup_dir.mkdir(parents=True, exist_ok=True)
     return backup_dir
 
 
@@ -4859,8 +4865,8 @@ def download_backup(task_id):
 
 # ─── Export (PDF & ZIP) ──────────────────────────────────────────────────
 
-_EXPORT_DIR = Path(tempfile.gettempdir()) / 'mybase_exports'
-_EXPORT_DIR.mkdir(exist_ok=True)
+_EXPORT_DIR = _TMP_DIR / 'mybase_exports'
+_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
 _PDF_FONT_DIR = BASE_DIR / 'pdf_fonts'
 
 
