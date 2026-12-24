@@ -409,7 +409,7 @@
       </div>
       <div class="login-row">
         <label data-i18n="password">密码:</label>
-        <input type="password" id="login-password" class="login-input">
+        <input type="text" data-pw-field id="login-password" class="login-input">
       </div>
       <div id="login-error" class="login-error" style="display:none"></div>
     </div>
@@ -427,11 +427,11 @@
     <div id="change-password-dialog-body">
       <div class="password-row">
         <label data-i18n="new_password">新密码:</label>
-        <input type="password" id="change-pw-input" class="password-input">
+        <input type="text" data-pw-field id="change-pw-input" class="password-input">
       </div>
       <div class="password-row">
         <label data-i18n="confirm_password">确认密码:</label>
-        <input type="password" id="change-pw-confirm" class="password-input">
+        <input type="text" data-pw-field id="change-pw-confirm" class="password-input">
       </div>
       <div id="change-pw-error" class="password-error" style="display:none"></div>
     </div>
@@ -477,7 +477,7 @@
         <div id="settings-user-list"></div>
         <div class="settings-row" id="settings-add-user-row">
           <input type="text" id="settings-new-username" class="settings-input" placeholder="用户名" data-i18n-placeholder="username">
-          <input type="password" id="settings-new-password" class="settings-input" placeholder="密码" data-i18n-placeholder="password">
+          <input type="text" data-pw-field id="settings-new-password" class="settings-input" placeholder="密码" data-i18n-placeholder="password">
           <button id="settings-btn-add-user" class="style-btn style-btn-primary" data-i18n="add_user">增加用户</button>
         </div>
         <div id="settings-user-msg" class="settings-msg" style="display:none"></div>
@@ -497,15 +497,15 @@
     <div id="password-dialog-body">
       <div class="password-row">
         <label data-i18n="password_label">密码:</label>
-        <input type="password" id="password-input" class="password-input">
+        <input type="text" data-pw-field id="password-input" class="password-input">
       </div>
       <div id="password-confirm-row" class="password-row">
         <label data-i18n="confirm_password_label">确认密码:</label>
-        <input type="password" id="password-confirm-input" class="password-input">
+        <input type="text" data-pw-field id="password-confirm-input" class="password-input">
       </div>
       <div class="password-row" id="password-old-row" style="display:none">
         <label data-i18n="old_password_label">原密码:</label>
-        <input type="password" id="password-old-input" class="password-input">
+        <input type="text" data-pw-field id="password-old-input" class="password-input">
       </div>
       <div id="password-error" class="password-error" style="display:none"></div>
     </div>

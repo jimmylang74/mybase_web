@@ -48,6 +48,48 @@
   const sidebarBackdrop = $('#sidebar-backdrop');
   const mobileSidebarHint = $('#mobile-sidebar-hint');
 
+  // ─── Chrome password-manager suppression ─────────────────────────────────
+  // Chrome treats every <input type="password"> that is present in the DOM as
+  // a login form — even ones inside dialogs that are merely hidden with
+  // display:none. That makes Chrome classify the whole page as a login page,
+  // after which it pops up spurious "save password" prompts and password
+  // autofill bubbles on unrelated text inputs (e.g. the add-menu-item name box
+  // and the custom-style emoji box). See issues.chromium.org/issues/40749997.
+  //
+  // Those password inputs are authored as type="text" with a data-pw-field
+  // marker (see index.html). They are switched to type="password" only while
+  // their owning dialog is open, and cleared + switched back to type="text"
+  // when it closes, so no password field ever sits in the DOM while its dialog
+  // is hidden. A MutationObserver on each dialog's style attribute keeps them
+  // in sync automatically, covering every show/hide code path.
+  (function setupChromePasswordSuppression() {
+    const PW_DIALOG_SELECTORS = [
+      '#login-dialog',
+      '#password-dialog',
+      '#settings-dialog',
+      '#change-password-dialog',
+    ];
+    function syncPasswordInputs(dialog) {
+      if (!dialog) return;
+      const open = dialog.style.display !== 'none';
+      dialog.querySelectorAll('input[data-pw-field]').forEach((inp) => {
+        if (open) {
+          if (inp.type !== 'password') inp.type = 'password';
+        } else {
+          if (inp.value) inp.value = '';
+          if (inp.type !== 'text') inp.type = 'text';
+        }
+      });
+    }
+    PW_DIALOG_SELECTORS.forEach((sel) => {
+      const dialog = document.querySelector(sel);
+      if (!dialog) return;
+      syncPasswordInputs(dialog); // enforce the initial (closed) state
+      new MutationObserver(() => syncPasswordInputs(dialog))
+        .observe(dialog, { attributes: true, attributeFilter: ['style'] });
+    });
+  })();
+
   // ─── Mobile viewport height fix ─────────────────────────────────────────
   // Prevents content from being hidden behind mobile browser chrome (URL bar, nav bar)
   function refreshViewportHeight() {
